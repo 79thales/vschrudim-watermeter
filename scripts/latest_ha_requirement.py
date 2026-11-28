@@ -17,7 +17,11 @@ def latest_requirement(info: dict[str, object]) -> str:
     return f"homeassistant=={version}"
 
 
-def matching_plugin_requirement(ha_requirement: str, info: dict[str, object]) -> str:
+def matching_plugin_requirement(
+    ha_requirement: str,
+    info: dict[str, object],
+    package: str = "pytest-homeassistant-custom-component",
+) -> str:
     """Ověřit metadata pluginu proti již zvolené přesné verzi HA.
 
     Vstupem je pin core a metadata aktuálního pluginu z PyPI; výstupem jeho
@@ -52,17 +56,20 @@ def matching_plugin_requirement(ha_requirement: str, info: dict[str, object]) ->
         declared = ", ".join(ha_dependencies) or "no Home Assistant dependency"
         raise ValueError(
             f"Matching test plugin unavailable for {ha_requirement}: "
-            f"latest pytest-homeassistant-custom-component=={version} declares "
+            f"latest {package}=={version} declares "
             f"{declared}. Refusing an older or unpinned plugin. "
             "Full HA fixture tests remain unverified; rerun after a matching "
             "plugin is published."
         )
-    return f"pytest-homeassistant-custom-component=={version}"
+    if package == "pytest-homeassistant" and ha_requirement != f"homeassistant=={version}":
+        raise ValueError(f"Official test plugin version does not match {ha_requirement}")
+    return f"{package}=={version}"
 
 
-def _read_info(project: str) -> dict[str, object]:
+def _read_info(project: str, version: str | None = None) -> dict[str, object]:
     """Načíst veřejná metadata PyPI; síťový timeout je 20 sekund na požadavek."""
-    with urlopen(f"https://pypi.org/pypi/{project}/json", timeout=20) as response:
+    suffix = f"/{version}" if version else ""
+    with urlopen(f"https://pypi.org/pypi/{project}{suffix}/json", timeout=20) as response:
         return json.load(response)["info"]
 
 
@@ -79,10 +86,20 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.test_plugin_for is not None:
-            requirement = matching_plugin_requirement(
-                args.test_plugin_for,
-                _read_info("pytest-homeassistant-custom-component"),
-            )
+            target = args.test_plugin_for
+            if re.fullmatch(r"homeassistant==\d{4}\.\d+\.\d+", target) is None:
+                raise ValueError("Expected an exact stable Home Assistant requirement")
+            version = target.split("==", 1)[1]
+            # Od řady 2026.11 vydává HA vlastní plugin se shodným číslem verze.
+            if tuple(map(int, version.split("."))) >= (2026, 11, 0):
+                package = "pytest-homeassistant"
+                requirement = matching_plugin_requirement(
+                    target, _read_info(package, version), package
+                )
+            else:
+                requirement = matching_plugin_requirement(
+                    target, _read_info("pytest-homeassistant-custom-component")
+                )
         else:
             requirement = latest_requirement(_read_info("homeassistant"))
     except (ValueError, KeyError, TypeError, OSError) as error:
