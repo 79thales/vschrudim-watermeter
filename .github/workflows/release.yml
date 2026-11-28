@@ -47,6 +47,12 @@ jobs:
           plugin_requirement="$(python scripts/latest_ha_requirement.py --test-plugin-for "$HA_REQUIREMENT")"
           python -m pip install "$HA_REQUIREMENT" "$plugin_requirement"
           python -m pip check
+      - name: Install the frontend pinned by the tested HA
+        run: |
+          # Test načítá skutečný frontend, který základní balík HA neinstaluje.
+          frontend_requirement="$(python -c 'import json, pathlib, homeassistant; p = pathlib.Path(homeassistant.__file__).parent / "components/frontend/manifest.json"; print(next(x for x in json.loads(p.read_text())["requirements"] if x.startswith("home-assistant-frontend==")))')"
+          python -m pip install "$frontend_requirement"
+          python -m pip check
       - name: Test reauthentication and registry preservation
         run: python -m pytest -q tests_homeassistant
 
