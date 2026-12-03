@@ -1,5 +1,13 @@
 # Přehled změn
 
+## 0.4.31 – 2026-12-03
+
+### Čeština
+
+- Sousední požadavky na historii sdílejí jeden den. Pokud portál vrátí poslední den období jen částečně, doplní zbývající hodiny následující blok. Děkujeme @rovocz za nahlášení, ověření na portálu a původní opravu (#3).
+- Po přerušení stahování pokračuje od ověřeného bloku a navazuje na hodinové stavy z Recorderu. Už dokončený poslední blok znovu nestahuje.
+- Přidány regresní testy částečného hraničního dne, jednodenních požadavků a pokračování po restartu. Testy kontrolují, že se hodiny neduplikují a spotřeba i cena navazují přes půlnoc.
+
 ## 0.4.30 – 2026-11-28
 
 ### Čeština

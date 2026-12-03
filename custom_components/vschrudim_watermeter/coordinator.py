@@ -46,6 +46,7 @@ from .const import (
 )
 from .models import ConsumptionPlace, DownloadMetadata, MeterReading, WaterMeterData
 from .history import (
+    HISTORY_DAYS_PER_REQUEST,
     async_add_external_cost_statistics,
     async_add_external_meter_statistics,
     cost_statistics,
@@ -1596,7 +1597,26 @@ class VsChrudimCoordinator(DataUpdateCoordinator[WaterMeterData]):
             if scan_start is None or cursor is None or cursor < scan_start:
                 await self._async_finish_history_backfill()
                 return
-            for chunk_from, chunk_to in history_ranges_backwards(scan_start, cursor):
+            processed = self.history_backfill_processed_chunks
+            if (
+                processed > 0
+                and (started := self.history_backfill_started_at) is not None
+                and (started.date() - cursor).days
+                == processed * HISTORY_DAYS_PER_REQUEST
+            ):
+                # Staré checkpointy posouvaly konec o celých 31 dnů. Přidej
+                # jeden společný den, jen pokud sedí jejich původní krok.
+                # Nový kurzor se uloží až po přijetí výsledku Recorderem.
+                cursor += timedelta(days=1)
+            ranges = history_ranges_backwards(scan_start, cursor)
+            # Po změně překryvu se může změnit počet zbývajících bloků.
+            self.history_backfill_total_chunks = (
+                self.history_backfill_processed_chunks + len(ranges)
+            )
+            resume_readings: tuple[MeterReading, ...] = ()
+            if self.history_backfill_processed_chunks:
+                resume_readings = await self._async_read_checkpointed_history(cursor)
+            for index, (chunk_from, chunk_to) in enumerate(ranges):
                 readings = None
                 maximum_attempts = max(
                     1,
@@ -1640,7 +1660,9 @@ class VsChrudimCoordinator(DataUpdateCoordinator[WaterMeterData]):
                 assert readings is not None
                 self._known_readings = merge_readings(self._known_readings, readings)
                 statistics_result = await self._async_import_readings(
-                    self._known_readings,
+                    merge_readings(resume_readings, self._known_readings)
+                    if resume_readings
+                    else self._known_readings,
                     verification_readings=readings,
                 )
                 if not statistics_result.accepted:
@@ -1677,11 +1699,18 @@ class VsChrudimCoordinator(DataUpdateCoordinator[WaterMeterData]):
                         or earliest < self.history_earliest_date
                     ):
                         self.history_earliest_date = earliest
-                self.history_backfill_cursor = chunk_from - timedelta(days=1)
+                # Kurzor je inkluzivní konec dalšího bloku. Před prvním dnem
+                # značí dokončené stahování, i kdyby se závěrečná kontrola přerušila.
+                self.history_backfill_cursor = (
+                    ranges[index + 1][1]
+                    if index + 1 < len(ranges)
+                    else scan_start - timedelta(days=1)
+                )
                 self.history_backfill_processed_chunks += 1
                 await self._async_save_history_state()
                 self.async_update_listeners()
-                await asyncio.sleep(_BACKFILL_REQUEST_DELAY)
+                if index + 1 < len(ranges):
+                    await asyncio.sleep(_BACKFILL_REQUEST_DELAY)
             await self._async_finish_history_backfill()
         except asyncio.CancelledError:
             self.history_backfill_status = "paused"
@@ -1695,9 +1724,51 @@ class VsChrudimCoordinator(DataUpdateCoordinator[WaterMeterData]):
         except (VsChrudimError, HomeAssistantError, ValueError) as err:
             await self._async_fail_history_backfill(str(err))
 
+    async def _async_read_checkpointed_history(
+        self, cursor: date
+    ) -> tuple[MeterReading, ...]:
+        """Obnovit hodinové stavy z novějších, už ověřených bloků tohoto běhu.
+
+        Po restartu chybí v paměti. Při zápisu staršího bloku by se bez nich
+        přepsal součet v překryvu a navazující body by si ponechaly starý součet.
+        Čteme pouze stavy našeho vodoměru v m³ v rozsahu od kurzoru do konce
+        dne zahájení. Čerstvé odečty mají při sloučení přednost. Statistická
+        data zde nenahrazují kontrolu odpovědi portálu ani živé hodnoty.
+        """
+        started = self.history_backfill_started_at
+        if started is None:
+            return ()
+        local_tz = dt_util.get_time_zone(self.hass.config.time_zone)
+        start = datetime.combine(cursor, datetime.min.time(), local_tz)
+        end = datetime.combine(
+            started.date() + timedelta(days=1), datetime.min.time(), local_tz
+        )
+        consumption_rows, _ = await self._async_read_energy_statistics(
+            start=dt_util.as_utc(start), end=dt_util.as_utc(end)
+        )
+        readings: list[MeterReading] = []
+        for row in consumption_rows:
+            try:
+                timestamp = dt_util.utc_from_timestamp(float(row["start"]))
+                state = float(row["state"])
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                continue
+            if math.isfinite(state):
+                readings.append(
+                    MeterReading(
+                        timestamp.astimezone(local_tz).replace(tzinfo=None), state
+                    )
+                )
+        return tuple(readings)
+
     async def _async_finish_history_backfill(self) -> None:
+        # Závěrečná kontrola může být přerušena i po nalezení počátku historie.
+        # Uložený kurzor už v takovém případě nesmí vrátit hotový blok do fronty.
+        if self.history_backfill_scan_start is not None:
+            self.history_backfill_cursor = self.history_backfill_scan_start - timedelta(
+                days=1
+            )
         self.history_backfill_status = "completed"
-        self.history_backfill_cursor = self.history_backfill_scan_start
         self.history_backfill_processed_chunks = self.history_backfill_total_chunks
         self.history_backfill_completed_at = dt_util.now()
         self.history_backfill_error = None

@@ -20,22 +20,33 @@ from .const import DOMAIN
 from .models import MeterReading
 
 
+HISTORY_DAYS_PER_REQUEST = 31
+
+
 def history_ranges_backwards(
     date_from: date,
     date_to: date,
     *,
-    days_per_request: int = 31,
+    days_per_request: int = HISTORY_DAYS_PER_REQUEST,
 ) -> tuple[tuple[date, date], ...]:
-    """Split an inclusive date interval into newest-first portal requests."""
+    """Rozdělit včetně krajních dnů do požadavků od nejnovějšího.
+
+    Sousední bloky sdílejí jeden den: portál někdy vrátí poslední den
+    rozsahu jen částečně. Jednodenní požadavek nemá prostor pro překryv.
+    """
+    if days_per_request < 1:
+        raise ValueError("days_per_request must be positive")
     if date_to < date_from:
         return ()
     ranges: list[tuple[date, date]] = []
     cursor = date_to
-    while cursor >= date_from:
-        chunk_from = max(date_from, cursor - timedelta(days=days_per_request - 1))
+    while True:
+        days = min(days_per_request - 1, (cursor - date_from).days)
+        chunk_from = cursor - timedelta(days=days)
         ranges.append((chunk_from, cursor))
-        cursor = chunk_from - timedelta(days=1)
-    return tuple(ranges)
+        if chunk_from == date_from:
+            return tuple(ranges)
+        cursor = chunk_from - timedelta(days=1) if days_per_request == 1 else chunk_from
 
 
 def meter_statistics(
