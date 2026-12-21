@@ -32,10 +32,13 @@ spustí unittest. Stejný pin uloží do HA_REQUIREMENT pro následující kroky
 nové vydání HA během běhu tedy nezmění testovanou verzi.
 
 Potom příkaz python scripts/latest_ha_requirement.py --test-plugin-for "$HA_REQUIREMENT"
-ověří, že aktuální stabilní pytest-homeassistant-custom-component z PyPI
-deklaruje přesnou, nepodmíněnou závislost na testovaném HA. Teprve pak
-workflow instaluje oba přesné piny, provede pip check a spustí skutečné
-testy konfigurace a zachování registrů pomocí pytest.
+ověří, že odpovídající testovací plugin z PyPI deklaruje přesnou závislost
+na testovaném core. Skript ha_fixture_requirements.py převezme piny frontendu
+a habluetooth přímo z příslušných manifestů nainstalovaného HA. Fixture
+pytestu inicializují Bluetooth i pro Watermeter a potřebují stejné rozhraní
+jako daná verze HA. CI instaluje plugin, frontend a Bluetooth společně,
+provede pip check a spustí testy konfigurace a zachování registrů. Stejné
+piny frontendu a Bluetooth používá i matice starších verzí.
 
 Pokud odpovídající plugin ještě nebyl vydán, kontrola skončí jasnou chybou
 a úplná kompatibilita zůstává neověřená. CI nesmí přejít na starší HA, betu
